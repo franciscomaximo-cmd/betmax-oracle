@@ -4,7 +4,7 @@ Tentativas automáticas de criar uma máquina Always Free da Oracle Cloud (regi�
 "Out of host capacity".
 
 - `tentar_oracle.py`: uma tentativa (apply de uma stack do Resource Manager, com o SDK `oci`).
-- `.github/workflows/tentar-oracle.yml`: corre o script; só por `workflow_dispatch` (lançado de fora de 15 em 15 min).
+- `.github/workflows/tentar-oracle.yml`: corre o script; só por `workflow_dispatch` (lançado de fora de 5 em 5 minutos).
 - Registo de cada tentativa: ramo [`registo`](../../tree/registo), ficheiro `tentativas.log`.
 - Pára sozinho quando a máquina existe, num erro que não é de capacidade, ou a partir de 24/12/2026.
 
