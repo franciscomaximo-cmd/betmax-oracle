@@ -9,7 +9,10 @@ Uma tentativa por execução (o workflow é lançado de fora, por workflow_dispa
 - um job da stack ainda a correr: não lança outro;
 - a partir de 24/12/2026 deixa de tentar e avisa uma única vez (prazo.json);
 - erro inesperado do script: regista e avisa uma vez por tipo de erro (ultimo_erro.json, limpo quando uma
-  tentativa volta a chegar ao "sem capacidade" ou ao sucesso).
+  tentativa volta a chegar ao "sem capacidade" ou ao sucesso);
+- 429 TooManyRequests da Oracle: pausa (pausa.json, pausa_ate) de 30 min, que duplica a cada 429 seguido (até 4 h);
+  durante a pausa só regista "em pausa (429)" e não chama a Oracle. 429 e TransientServiceError não avisam, a não
+  ser ao 6.º seguido sem nenhuma tentativa válida (um aviso só). Tudo volta ao normal no primeiro "sem capacidade".
 
 O repositório é público: tudo o que vai para o registo e para a consola passa por `limpar` (sem OCIDs, IPs nem
 impressões digitais de chaves). Nunca mostra a chave, a configuração, o token nem o ID do chat.
@@ -23,7 +26,7 @@ import re
 import sys
 import tempfile
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -37,6 +40,11 @@ ESPERA_APPLY_S = 420  # o workflow tem 10 min; um apply que demore mais fica par
 MSG_CRIADA = "✅ Máquina Oracle criada: {ip}"
 MSG_PRAZO = "⏹️ Prazo Oracle terminado sem capacidade."
 MARCAS = ("criada.json", "parado.json", "prazo.json")
+PAUSA = "pausa.json"
+PAUSA_MIN, PAUSA_MAX = 30, 240  # minutos: 30 → 60 → 120 → 240 (máximo 4 h)
+FALHAS_AVISO = 6  # 429/TransientServiceError seguidos sem tentativa válida antes de um aviso
+MSG_FALHAS = ("⚠️ Oracle: {n} falhas transitórias seguidas (429 ou TransientServiceError) sem nenhuma tentativa "
+              "válida. Continuo a tentar com pausas.")
 
 _SENSIVEL = [
     (re.compile(r"ocid1\.[A-Za-z0-9._-]+"), "<ocid>"),
@@ -66,6 +74,39 @@ def marcar(pasta: Path, nome: str, agora: datetime, **dados) -> None:
 
 def transitorio(erro: str) -> bool:
     return any(t in erro.lower() for t in TRANSITORIOS)
+
+
+def ler_pausa(pasta: Path) -> dict:
+    f = pasta / PAUSA
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+def em_pausa(pasta: Path, agora: datetime) -> str:
+    """A hora até à qual não se chama a Oracle ("" se não houver pausa ou já tiver passado)."""
+    ate = ler_pausa(pasta).get("pausa_ate", "")
+    return ate if ate and datetime.fromisoformat(ate) > agora else ""
+
+
+def falha_transitoria(pasta: Path, agora: datetime, e429: bool, texto: str, enviar) -> str:
+    """429 ou TransientServiceError: conta as seguidas, pausa (só no 429) e um aviso único ao 6.º seguido."""
+    p = ler_pausa(pasta)
+    p["seguidas"] = p.get("seguidas", 0) + 1
+    if e429:
+        p["minutos"] = min(p["minutos"] * 2, PAUSA_MAX) if p.get("minutos") else PAUSA_MIN
+        p["pausa_ate"] = (agora + timedelta(minutes=p["minutos"])).isoformat()
+        texto += f"; pausa de {p['minutos']} min (até {agora + timedelta(minutes=p['minutos']):%H:%M} UTC)"
+    registar(pasta, texto, agora)
+    avisa = p["seguidas"] >= FALHAS_AVISO and not p.get("avisado")
+    p["avisado"] = p.get("avisado") or avisa
+    (pasta / PAUSA).write_text(json.dumps(p), encoding="utf-8")
+    if avisa:
+        avisar(pasta, MSG_FALHAS.format(n=p["seguidas"]), agora, enviar)
+    return "429" if e429 else "transitório"
+
+
+def normal(pasta: Path) -> None:
+    """Uma tentativa válida: acaba a pausa, a contagem de falhas e o aviso (que fica pronto para voltar a sair)."""
+    (pasta / PAUSA).unlink(missing_ok=True)
 
 
 def telegram_admin(texto: str, env=os.environ) -> None:
@@ -105,6 +146,10 @@ def tentar(oracle, pasta: Path, agora: datetime, enviar=telegram_admin) -> str:
         marcar(pasta, "prazo.json", agora)
         avisar(pasta, MSG_PRAZO, agora, enviar)
         return "prazo"
+    ate = em_pausa(pasta, agora)
+    if ate:
+        registar(pasta, f"em pausa (429) até {datetime.fromisoformat(ate):%H:%M} UTC", agora)
+        return "em pausa"
     if not oracle.stack_certa():
         registar(pasta, "a stack não é a esperada (nome, compartimento ou região): nada feito", agora)
         marcar(pasta, "parado.json", agora, motivo="stack inesperada")
@@ -125,10 +170,11 @@ def tentar(oracle, pasta: Path, agora: datetime, enviar=telegram_admin) -> str:
     if SEM_CAPACIDADE in erro.lower():
         registar(pasta, f"sem capacidade ({erro[:120]})", agora)
         (pasta / "ultimo_erro.json").unlink(missing_ok=True)  # o script voltou a funcionar: o próximo erro volta a avisar
+        normal(pasta)
         return "sem capacidade"
     if transitorio(erro):
-        registar(pasta, f"erro transitório ({erro[:200]})", agora)
-        return "transitório"
+        e429 = "429" in erro or "toomanyrequests" in erro.lower()
+        return falha_transitoria(pasta, agora, e429, f"erro transitório ({erro[:200]})", enviar)
     registar(pasta, f"erro que não é de capacidade: {erro[:300]}", agora)
     marcar(pasta, "parado.json", agora, motivo=limpar(erro[:300]))
     avisar(pasta, "⚠️ Oracle: o apply falhou com um erro que não é de capacidade; as tentativas pararam.\n"
@@ -141,6 +187,7 @@ def criada(pasta: Path, ip: str, texto: str, agora: datetime, enviar) -> str:
     registar(pasta, f"{texto}: máquina criada (IP enviado só por Telegram)", agora)
     marcar(pasta, "criada.json", agora)
     (pasta / "ultimo_erro.json").unlink(missing_ok=True)
+    normal(pasta)
     avisar(pasta, MSG_CRIADA.format(ip=ip), agora, enviar)
     return "criada"
 
@@ -230,14 +277,19 @@ def main(argumentos: list[str], enviar=telegram_admin) -> int:
     agora = datetime.now(timezone.utc)
     oracle = None
     try:
-        # Sem SDK nem segredos se já não há nada a fazer (máquina criada, parado ou prazo)
-        if any((pasta / n).exists() for n in MARCAS) or agora.date() >= PRAZO:
+        # Sem SDK nem segredos se já não há nada a fazer (máquina criada, parado, prazo) ou se está em pausa
+        if any((pasta / n).exists() for n in MARCAS) or agora.date() >= PRAZO or em_pausa(pasta, agora):
             print(tentar(None, pasta, agora, enviar))
             return 0
         oracle = Oracle()
         print(tentar(oracle, pasta, agora, enviar))
-    except Exception as e:  # nunca fica em silêncio: registo, um aviso por tipo, e tenta-se na execução seguinte
-        erro_do_script(pasta, e, agora, enviar)
+    except Exception as e:  # nunca fica em silêncio: registo e tenta-se na execução seguinte
+        e429 = getattr(e, "status", None) == 429
+        if e429 or type(e).__name__ == "TransientServiceError":  # 10/12: 429 em todos os create_job de 5 em 5 min
+            falha_transitoria(pasta, agora, e429, f"erro transitório da Oracle: {type(e).__name__} "
+                                                  f"{getattr(e, 'status', '')} {getattr(e, 'code', '')}".rstrip(), enviar)
+        else:
+            erro_do_script(pasta, e, agora, enviar)  # os inesperados avisam uma vez por tipo, como antes
     finally:
         if oracle:
             oracle.fechar()

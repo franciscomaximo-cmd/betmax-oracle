@@ -1,8 +1,9 @@
 """Tentativas Oracle: paragens automáticas, registo e nada sensível no que é público, com uma conta Oracle falsa."""
 
 import importlib.util
+import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,9 @@ class Falsa:
     def apply(self):
         self.applies += 1
         return self.resultado
+
+    def fechar(self):
+        pass
 
 
 class Nunca:
@@ -89,8 +93,9 @@ def test_apply_que_nao_acaba_a_tempo_fica_para_a_seguinte(tmp_path, env):
 
 def test_erro_transitorio_so_regista(tmp_path, env):
     enviadas, enviar = env
-    r = t.tentar(Falsa(resultado=("FAILED", "Error: 429-TooManyRequests")), tmp_path, AGORA, enviar)
+    r = t.tentar(Falsa(resultado=("FAILED", "Error: request timed out")), tmp_path, AGORA, enviar)
     assert r == "transitório" and enviadas == [] and not (tmp_path / "parado.json").exists()
+    assert "pausa_ate" not in json.loads((tmp_path / "pausa.json").read_text(encoding="utf-8"))  # só o 429 pausa
 
 
 def test_sucesso_ip_so_no_telegram(tmp_path, env, capsys):
@@ -211,6 +216,138 @@ def test_sucesso_limpa_o_ultimo_erro(tmp_path, env):
     (tmp_path / "ultimo_erro.json").write_text('{"tipo": "KeyError"}', encoding="utf-8")
     t.tentar(Falsa(ip="1.2.3.4"), tmp_path, AGORA, env[1])
     assert not (tmp_path / "ultimo_erro.json").exists()
+
+
+class Erro429(Exception):
+    """Como o TransientServiceError do SDK num 429 (tem `status` e `code`)."""
+
+    status, code = 429, "TooManyRequests"
+
+
+Erro429.__name__ = "TransientServiceError"
+
+
+class ErroTransitorio(Exception):
+    status, code = 503, "ServiceUnavailable"
+
+
+ErroTransitorio.__name__ = "TransientServiceError"
+
+
+def com_oracle(monkeypatch, erro):
+    def oracle():
+        if erro["e"]:
+            raise erro["e"]
+        return Falsa()
+
+    monkeypatch.setattr(t, "Oracle", oracle)
+
+
+def pausa(pasta):
+    return json.loads((pasta / "pausa.json").read_text(encoding="utf-8"))
+
+
+def test_429_pausa_30_min_e_nao_chama_a_oracle_ate_la(tmp_path, monkeypatch, env):
+    enviadas, enviar = env
+    erro = {"e": Erro429()}
+    com_oracle(monkeypatch, erro)
+    hora = datetime(2026, 12, 10, 21, 22, tzinfo=timezone.utc)
+    monkeypatch.setattr(t, "datetime", relogio(hora))
+    t.main([str(tmp_path)], enviar)
+    p = pausa(tmp_path)
+    assert p["minutos"] == 30 and p["pausa_ate"] == "2026-12-10T21:52:00+00:00" and p["seguidas"] == 1
+    assert "pausa de 30 min (até 21:52 UTC)" in linhas(tmp_path)[-1]
+    # 15 e 30 min depois: ainda em pausa, sem SDK nem Oracle
+    monkeypatch.setattr(t, "Oracle", lambda: (_ for _ in ()).throw(AssertionError("chamou a Oracle")))
+    for minuto in (37, 52 - 1):
+        monkeypatch.setattr(t, "datetime", relogio(hora.replace(minute=minuto)))
+        t.main([str(tmp_path)], enviar)
+        assert linhas(tmp_path)[-1].endswith("| em pausa (429) até 21:52 UTC")
+    assert enviadas == []  # o 429 não avisa
+
+
+def test_429_seguidos_duplicam_a_pausa_ate_4_h(tmp_path, monkeypatch, env):
+    erro = {"e": Erro429()}
+    com_oracle(monkeypatch, erro)
+    hora = datetime(2026, 12, 10, 21, 0, tzinfo=timezone.utc)
+    minutos = []
+    for _ in range(6):
+        monkeypatch.setattr(t, "datetime", relogio(hora))
+        t.main([str(tmp_path)], env[1])
+        minutos.append(pausa(tmp_path)["minutos"])
+        hora = datetime.fromisoformat(pausa(tmp_path)["pausa_ate"])  # a execução seguinte, já fora da pausa
+    assert minutos == [30, 60, 120, 240, 240, 240]
+
+
+def test_sem_capacidade_acaba_a_pausa_e_volta_ao_normal(tmp_path, monkeypatch, env):
+    erro = {"e": Erro429()}
+    com_oracle(monkeypatch, erro)
+    hora = datetime(2026, 12, 10, 21, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(t, "datetime", relogio(hora))
+    t.main([str(tmp_path)], env[1])
+    erro["e"] = None  # depois da pausa a Oracle responde normalmente: "sem capacidade"
+    monkeypatch.setattr(t, "datetime", relogio(hora.replace(minute=45)))
+    t.main([str(tmp_path)], env[1])
+    assert "sem capacidade" in linhas(tmp_path)[-1] and not (tmp_path / "pausa.json").exists()
+    erro["e"] = Erro429()  # um 429 novo começa outra vez nos 30 min
+    monkeypatch.setattr(t, "datetime", relogio(hora.replace(hour=22)))
+    t.main([str(tmp_path)], env[1])
+    assert pausa(tmp_path)["minutos"] == 30
+
+
+def test_transitorios_so_avisam_ao_6_seguido_e_uma_vez(tmp_path, monkeypatch, env):
+    enviadas, enviar = env
+    erro = {"e": ErroTransitorio()}
+    com_oracle(monkeypatch, erro)
+    hora = datetime(2026, 12, 10, 21, 0, tzinfo=timezone.utc)
+    for i in range(8):  # 503 e 429 misturados contam para as mesmas "seguidas"
+        erro["e"] = Erro429() if i % 2 else ErroTransitorio()
+        monkeypatch.setattr(t, "datetime", relogio(hora))
+        t.main([str(tmp_path)], enviar)
+        hora = max(hora + timedelta(minutes=15), datetime.fromisoformat(pausa(tmp_path).get("pausa_ate", hora.isoformat())))
+        if i == 4:
+            assert enviadas == []  # 5 seguidas: ainda nada
+    assert enviadas == [t.MSG_FALHAS.format(n=6)]
+    assert not (tmp_path / "ultimo_erro.json").exists()  # não passam pelo aviso dos erros inesperados
+    # Volta o "sem capacidade": o aviso fica pronto para sair outra vez ao fim de 6 novas falhas
+    erro["e"] = None
+    monkeypatch.setattr(t, "datetime", relogio(hora))
+    t.main([str(tmp_path)], enviar)
+    erro["e"] = ErroTransitorio()
+    for _ in range(6):
+        hora += timedelta(minutes=15)
+        monkeypatch.setattr(t, "datetime", relogio(hora))
+        t.main([str(tmp_path)], enviar)
+    assert enviadas == [t.MSG_FALHAS.format(n=6)] * 2
+
+
+def test_429_nos_logs_do_apply_tambem_pausa(tmp_path, env):
+    r = t.tentar(Falsa(resultado=("FAILED", "Error: 429-TooManyRequests")), tmp_path, AGORA, env[1])
+    assert r == "429" and pausa(tmp_path)["minutos"] == 30 and env[0] == []
+
+
+def test_prazo_vence_a_pausa(tmp_path, env):
+    (tmp_path / "pausa.json").write_text(json.dumps({"pausa_ate": "2026-12-24T03:00:00+00:00", "minutos": 240}),
+                                         encoding="utf-8")
+    assert t.tentar(Nunca(), tmp_path, datetime(2026, 12, 24, 0, 7, tzinfo=timezone.utc), env[1]) == "prazo"
+    assert env[0] == [t.MSG_PRAZO]
+
+
+def test_erros_inesperados_continuam_a_avisar(tmp_path, monkeypatch, env):
+    com_oracle(monkeypatch, {"e": KeyError("x")})
+    t.main([str(tmp_path)], env[1])
+    assert env[0] == ["⚠️ Tentativa Oracle falhou: KeyError"] and not (tmp_path / "pausa.json").exists()
+
+
+def relogio(hora):
+    """Substitui `datetime` no script: now() devolve `hora`; o resto é o datetime verdadeiro."""
+
+    class Relogio(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return hora
+
+    return Relogio
 
 
 def test_chave_temporaria_600_e_apagada(monkeypatch):

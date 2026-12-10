@@ -1,5 +1,5 @@
 # Uma tentativa de criar a máquina Always Free da Oracle (tentar_oracle.py).
-# Só por workflow_dispatch: é lançado de fora de 5 em 5 minutos. Sem push, pull_request nem schedule.
+# Só por workflow_dispatch: é lançado de fora de 15 em 15 minutos. Sem push, pull_request nem schedule.
 # O registo (tentativas.log) e as marcas (criada.json, parado.json, prazo.json, ultimo_erro.json) ficam no ramo
 # `registo`. O repositório é público: o script tira OCIDs e IPs de tudo o que escreve, e o IP da máquina só vai
 # por Telegram.
