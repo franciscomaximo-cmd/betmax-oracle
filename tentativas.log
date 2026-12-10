@@ -350,3 +350,4 @@
 2026-12-10 21:33:37 UTC | erro transitório do script: TransientServiceError: {'target_service': 'resource_manager', 'status': 429, 'code': 'TooManyRequests', 'opc-request-id': '9E77C571FA33483A9F543619A48B0034/8B08CC14B96C0BE0111B1B6B4D4144C8/6713516C963943EDB04F2B03C3127609', 'message': 'Too many requests for the user', 'operation_name': 'create_job', 'timestamp': '2026-12-
 2026-12-10 21:38:33 UTC | sem capacidade (Error: 500-InternalError, Out of host capacity.)
 2026-12-10 21:52:53 UTC | sem capacidade (Error: 500-InternalError, Out of host capacity.)
+2026-12-10 22:07:51 UTC | sem capacidade (Error: 500-InternalError, Out of host capacity.)
