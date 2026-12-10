@@ -1,0 +1,65 @@
+# Uma tentativa de criar a máquina Always Free da Oracle (tentar_oracle.py).
+# Só por workflow_dispatch: é lançado de fora de 15 em 15 minutos. Sem push, pull_request nem schedule.
+# O registo (tentativas.log) e as marcas (criada.json, parado.json, prazo.json, ultimo_erro.json) ficam no ramo
+# `registo`. O repositório é público: o script tira OCIDs e IPs de tudo o que escreve, e o IP da máquina só vai
+# por Telegram.
+name: Tentar criar a máquina Oracle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # só para gravar o registo no ramo `registo`
+
+# Nunca duas tentativas ao mesmo tempo (a seguinte fica à espera)
+concurrency:
+  group: tentar-oracle
+  cancel-in-progress: false
+
+jobs:
+  tentar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Obter o ramo registo
+        uses: actions/checkout@v7
+        with:
+          ref: registo
+          path: registo
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      # Sem instalar o SDK quando já não há nada a fazer (máquina criada, parado ou prazo avisado)
+      - name: Instalar o SDK da Oracle
+        if: ${{ hashFiles('registo/criada.json', 'registo/parado.json', 'registo/prazo.json') == '' }}
+        run: pip install -q -r requirements.txt
+
+      - name: Uma tentativa
+        env:
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_KEY: ${{ secrets.OCI_KEY }}
+          OCI_STACK_ID: ${{ secrets.OCI_STACK_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ADMIN: ${{ secrets.TELEGRAM_CHAT_ADMIN }}
+        run: python tentar_oracle.py registo
+
+      - name: Guardar o registo
+        if: always()
+        run: |
+          cd registo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Registo sem alterações"; exit 0; fi
+          git commit -q -m "Tentativa $(date -u +%Y-%m-%dT%H:%MZ)"
+          for tentativa in 1 2 3; do git push -q && exit 0; git pull -q --rebase; done
+          exit 1
