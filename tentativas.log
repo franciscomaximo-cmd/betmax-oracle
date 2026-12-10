@@ -346,3 +346,4 @@
 2026-12-10 21:18:22 UTC | sem capacidade (Error: 500-InternalError, Out of host capacity.)
 2026-12-10 21:23:31 UTC | erro transitório do script: TransientServiceError: {'target_service': 'resource_manager', 'status': 429, 'code': 'TooManyRequests', 'opc-request-id': '3CB1BB6A74024EAD96299649C4E8C986/3A847B224FE0CD27B8181B6B4D414465/AB2332D8BD0746112D4472F207F6ABF2', 'message': 'Too many requests for the user', 'operation_name': 'create_job', 'timestamp': '2026-12-
 2026-12-10 21:23:31 UTC | mensagem enviada ao chat privado
+2026-12-10 21:28:35 UTC | erro transitório do script: TransientServiceError: {'target_service': 'resource_manager', 'status': 429, 'code': 'TooManyRequests', 'opc-request-id': '23AABEDC24554A359F9A2E982D54DDA3/D09BCC04CC5A27B8E8191B6B4D4144C1/59B2D30F04B017DC4EB650CC937A14C4', 'message': 'Too many requests for the user', 'operation_name': 'create_job', 'timestamp': '2026-12-
