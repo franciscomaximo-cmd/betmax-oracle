@@ -247,7 +247,7 @@ def pausa(pasta):
     return json.loads((pasta / "pausa.json").read_text(encoding="utf-8"))
 
 
-def test_429_pausa_30_min_e_nao_chama_a_oracle_ate_la(tmp_path, monkeypatch, env):
+def test_429_pausa_25_min_e_salta_so_uma_execucao(tmp_path, monkeypatch, env):
     enviadas, enviar = env
     erro = {"e": Erro429()}
     com_oracle(monkeypatch, erro)
@@ -255,14 +255,19 @@ def test_429_pausa_30_min_e_nao_chama_a_oracle_ate_la(tmp_path, monkeypatch, env
     monkeypatch.setattr(t, "datetime", relogio(hora))
     t.main([str(tmp_path)], enviar)
     p = pausa(tmp_path)
-    assert p["minutos"] == 30 and p["pausa_ate"] == "2026-12-10T21:52:00+00:00" and p["seguidas"] == 1
-    assert "pausa de 30 min (até 21:52 UTC)" in linhas(tmp_path)[-1]
-    # 15 e 30 min depois: ainda em pausa, sem SDK nem Oracle
+    assert p["minutos"] == 25 and p["pausa_ate"] == "2026-12-10T21:47:00+00:00" and p["seguidas"] == 1
+    assert "pausa de 25 min (até 21:47 UTC)" in linhas(tmp_path)[-1]
+    # 21:37 (15 min depois): em pausa, sem SDK nem Oracle
     monkeypatch.setattr(t, "Oracle", lambda: (_ for _ in ()).throw(AssertionError("chamou a Oracle")))
-    for minuto in (37, 52 - 1):
-        monkeypatch.setattr(t, "datetime", relogio(hora.replace(minute=minuto)))
-        t.main([str(tmp_path)], enviar)
-        assert linhas(tmp_path)[-1].endswith("| em pausa (429) até 21:52 UTC")
+    monkeypatch.setattr(t, "datetime", relogio(hora.replace(minute=37)))
+    t.main([str(tmp_path)], enviar)
+    assert linhas(tmp_path)[-1].endswith("| em pausa (429) até 21:47 UTC")
+    # 21:52 (a execução seguinte): já tenta outra vez
+    erro["e"] = None
+    com_oracle(monkeypatch, erro)
+    monkeypatch.setattr(t, "datetime", relogio(hora.replace(minute=52)))
+    t.main([str(tmp_path)], enviar)
+    assert "sem capacidade" in linhas(tmp_path)[-1]
     assert enviadas == []  # o 429 não avisa
 
 
@@ -276,7 +281,7 @@ def test_429_seguidos_duplicam_a_pausa_ate_4_h(tmp_path, monkeypatch, env):
         t.main([str(tmp_path)], env[1])
         minutos.append(pausa(tmp_path)["minutos"])
         hora = datetime.fromisoformat(pausa(tmp_path)["pausa_ate"])  # a execução seguinte, já fora da pausa
-    assert minutos == [30, 60, 120, 240, 240, 240]
+    assert minutos == [25, 50, 100, 200, 240, 240]
 
 
 def test_sem_capacidade_acaba_a_pausa_e_volta_ao_normal(tmp_path, monkeypatch, env):
@@ -289,10 +294,10 @@ def test_sem_capacidade_acaba_a_pausa_e_volta_ao_normal(tmp_path, monkeypatch, e
     monkeypatch.setattr(t, "datetime", relogio(hora.replace(minute=45)))
     t.main([str(tmp_path)], env[1])
     assert "sem capacidade" in linhas(tmp_path)[-1] and not (tmp_path / "pausa.json").exists()
-    erro["e"] = Erro429()  # um 429 novo começa outra vez nos 30 min
+    erro["e"] = Erro429()  # um 429 novo começa outra vez nos 25 min
     monkeypatch.setattr(t, "datetime", relogio(hora.replace(hour=22)))
     t.main([str(tmp_path)], env[1])
-    assert pausa(tmp_path)["minutos"] == 30
+    assert pausa(tmp_path)["minutos"] == 25
 
 
 def test_transitorios_so_avisam_ao_6_seguido_e_uma_vez(tmp_path, monkeypatch, env):
@@ -323,7 +328,7 @@ def test_transitorios_so_avisam_ao_6_seguido_e_uma_vez(tmp_path, monkeypatch, en
 
 def test_429_nos_logs_do_apply_tambem_pausa(tmp_path, env):
     r = t.tentar(Falsa(resultado=("FAILED", "Error: 429-TooManyRequests")), tmp_path, AGORA, env[1])
-    assert r == "429" and pausa(tmp_path)["minutos"] == 30 and env[0] == []
+    assert r == "429" and pausa(tmp_path)["minutos"] == 25 and env[0] == []
 
 
 def test_prazo_vence_a_pausa(tmp_path, env):

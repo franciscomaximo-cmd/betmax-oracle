@@ -10,7 +10,7 @@ Uma tentativa por execução (o workflow é lançado de fora, por workflow_dispa
 - a partir de 24/12/2026 deixa de tentar e avisa uma única vez (prazo.json);
 - erro inesperado do script: regista e avisa uma vez por tipo de erro (ultimo_erro.json, limpo quando uma
   tentativa volta a chegar ao "sem capacidade" ou ao sucesso);
-- 429 TooManyRequests da Oracle: pausa (pausa.json, pausa_ate) de 30 min, que duplica a cada 429 seguido (até 4 h);
+- 429 TooManyRequests da Oracle: pausa (pausa.json, pausa_ate) de 25 min, que duplica a cada 429 seguido (até 4 h);
   durante a pausa só regista "em pausa (429)" e não chama a Oracle. 429 e TransientServiceError não avisam, a não
   ser ao 6.º seguido sem nenhuma tentativa válida (um aviso só). Tudo volta ao normal no primeiro "sem capacidade".
 
@@ -41,7 +41,7 @@ MSG_CRIADA = "✅ Máquina Oracle criada: {ip}"
 MSG_PRAZO = "⏹️ Prazo Oracle terminado sem capacidade."
 MARCAS = ("criada.json", "parado.json", "prazo.json")
 PAUSA = "pausa.json"
-PAUSA_MIN, PAUSA_MAX = 30, 240  # minutos: 30 → 60 → 120 → 240 (máximo 4 h)
+PAUSA_MIN, PAUSA_MAX = 25, 240  # minutos: 25 (salta só uma execução de 15 em 15) → 50 → 100 → 200 → 240 (4 h)
 FALHAS_AVISO = 6  # 429/TransientServiceError seguidos sem tentativa válida antes de um aviso
 MSG_FALHAS = ("⚠️ Oracle: {n} falhas transitórias seguidas (429 ou TransientServiceError) sem nenhuma tentativa "
               "válida. Continuo a tentar com pausas.")
