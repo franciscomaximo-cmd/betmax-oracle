@@ -1428,3 +1428,4 @@
 2026-12-22 03:08:00 UTC | sem capacidade (Error: 500-InternalError, Out of host capacity.)
 2026-12-22 03:22:50 UTC | sem capacidade (Error: 500-InternalError, Out of host capacity.)
 2026-12-22 03:38:00 UTC | sem capacidade (Error: 500-InternalError, Out of host capacity.)
+2026-12-22 03:52:48 UTC | erro transitório da Oracle: TransientServiceError 429 TooManyRequests; pausa de 25 min (até 04:17 UTC)
